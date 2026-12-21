@@ -239,6 +239,9 @@ void VK_QuitGame(){
 		
 	}
 
+	// The music stops for the game over / high score jingle
+	VK_StopMusic();
+
 	// Play the gameover sound
 	VK_PlaySound(VKS_GAMEOVERSND);
 
@@ -321,6 +324,7 @@ void VK_ReturnToWorldmap(){
 
 	// Load the world map
 	VK_LoadLevel(80);
+	VK_PlayLevelMusic(80);
 	vk_engine_gstate.in_game = 80;
 	vk_engine_gstate.level_to_load = 0;
 	vk_engine_gstate.lights_out = 0;
@@ -391,6 +395,7 @@ void VK_DoGameLoop(){
 		
 		if(vk_engine_gstate.level_to_load!=0){
 			VK_LoadLevel(vk_engine_gstate.level_to_load);
+			VK_PlayLevelMusic(vk_engine_gstate.level_to_load);
 			vk_engine_gstate.in_game = vk_engine_gstate.level_to_load;
 			vk_engine_gstate.level_to_load = 0;
 			

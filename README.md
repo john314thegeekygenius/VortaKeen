@@ -13,9 +13,11 @@ https://github.com/john314thegeekygenius/VortaKeen/issues
 
 Please do not make duplicate reports.
 
-TODO:
+Music:
 
--- Add music?
+The game has music (the 18 IMF songs in `music/imfs`, pre-rendered to PCM), which can be switched off in the options menu.
+See `tools/vkmusic/README.md` for how it works and how to change which song plays where.
+The ROM is about 15 MB because of it.
 
 
 # Controls
