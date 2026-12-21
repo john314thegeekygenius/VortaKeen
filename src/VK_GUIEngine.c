@@ -169,7 +169,7 @@ int VK_LoadOptions(){
 	vk_engine_gstate.pogo_swaped = data[3];
 	
 	VK_SoundEnabled = vk_engine_gstate.sound_enabled;
-	VK_MusicEnabled = vk_engine_gstate.music_enabled;
+	VK_SetMusicEnabled(vk_engine_gstate.music_enabled);
 
 	VK_SetPalette(0);
 	return 0;
@@ -1005,6 +1005,10 @@ void VK_DrawFinalText(){
 
 
 void VK_DrawTitleScreen(){
+
+	// Menu music (does nothing if it's already playing)
+	VK_PlayMusic(VKM_MENU);
+
 	
 	int i,e;
 	
@@ -1319,7 +1323,7 @@ void VK_OptionsMenu(){
 				}else {
 					vk_engine_gstate.music_enabled = 1;
 				}
-				VK_MusicEnabled = vk_engine_gstate.music_enabled;
+				VK_SetMusicEnabled(vk_engine_gstate.music_enabled);
 				break;
 				case 16:
 				// Swap the pogo control
@@ -2413,7 +2417,7 @@ void VK_InfoOptions(){
 				}else {
 					vk_engine_gstate.music_enabled = 1;
 				}
-				VK_MusicEnabled = vk_engine_gstate.music_enabled;
+				VK_SetMusicEnabled(vk_engine_gstate.music_enabled);
 				break;
 				case 24:
 				// Swap pogo contol

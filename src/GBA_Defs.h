@@ -19,6 +19,8 @@ void GBA_VSyncFunction();
 // We don't want to mix audio right now
 //#define GBA_MIX_MY_AUDIO 1
 
+#include <stdint.h>
+
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned long uint32_t;
@@ -686,6 +688,7 @@ void GBA_StopGBSounds();
 #define GBA_TIMER_FREQ_64   0x02
 #define GBA_TIMER_FREQ_256  0x03
 #define GBA_TIMER_FREQ_1024 0x04
+#define GBA_TIMER_CASCADE   0x04 // Count up when the previous timer overflows (instead of counting cycles)
 #define GBA_TIMER_ENABLE    0x80
 
 #define GBA_TIMER_INTERUPT  0x40
