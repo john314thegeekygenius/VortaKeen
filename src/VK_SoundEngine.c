@@ -115,8 +115,9 @@ static const vk_music_track vk_music_tracks[VKM_COUNT] = VK_MUSIC_TABLE_INIT;
 
 // Direct Sound A bits in SOUNDCNT_H: volume (bit 2), right, left, timer select (bit 10), fifo reset
 #define VK_MUSIC_SNDCNT_MASK (GBA_DSND_A_RATIO | GBA_DSND_A_RIGHT | GBA_DSND_A_LEFT | 0x0400 | GBA_DSND_A_FIFO_RESET)
-// Both speakers, Timer0, 50% volume (the PCM is normalised to use most of the 8 bits)
-#define VK_MUSIC_SNDCNT_ON   (GBA_DSND_A_RIGHT | GBA_DSND_A_LEFT)
+// Both speakers, Timer0, full volume. The PCM is normalised to a fixed loudness by tools/vkmusic
+// (MUSIC_LUFS in the Makefile), which is what sets how loud the music is next to the sound effects.
+#define VK_MUSIC_SNDCNT_ON   (GBA_DSND_A_RIGHT | GBA_DSND_A_LEFT | GBA_DSND_A_RATIO)
 
 #define VK_MUSIC_DMA_FLAGS (GBA_DMA_DEST_FIXED | GBA_DMA_REPEAT | GBA_DMA_32 | GBA_DMA_SNC_TO_TIMER | GBA_DMA_ENABLE)
 

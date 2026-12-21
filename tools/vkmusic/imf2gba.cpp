@@ -12,6 +12,9 @@
  *    kept, so notes that are still ringing at the end of the song are already
  *    present at the start of the capture.  The resampler then treats the
  *    capture as circular, so the join is continuous.
+ *  - Loudness.  DC is removed, then every song is normalised to the same K-weighted
+ *    loudness (ITU-R BS.1770 / LUFS) with a soft limiter, so all songs sit at the
+ *    same level and that level can be matched to the sound effects.
  *  - A pad of the first PAD samples of the loop is appended to every track.
  *    The runtime may be a few samples late when it restarts the DMA, and this
  *    guarantees it never plays into whatever happens to follow in the ROM.
@@ -40,15 +43,19 @@ namespace {
 const double   kImfRate    = 560.0;          // Keen 1-3 IMF tick rate
 const uint32_t kOplClock   = 3579545;        // standard AdLib crystal
 const double   kGbaClock   = 16777216.0;     // GBA CPU clock
+// Direct Sound A at full volume comes out at about 0.73 of the PCM's amplitude in the final mix
+// (measured in mGBA by cross-correlating its audio with the PCM). --lufs is loudness *as heard*,
+// i.e. what is measured at the output, so the PCM is rendered this much hotter than the target.
+const double   kGbaOutputDb = -2.8;
 
 struct ImfEvent { uint8_t reg, val; uint16_t delay; };
 
 struct Options {
 	int    spt        = 19;      // samples per IMF tick  (rate = 560 * spt)
 	int    pad        = 512;     // samples of loop-start copied to the end
-	double target_rms = 0.18;    // normalise every song to this RMS (0..1 of full scale)
-	double peak_limit = 0.95;    // ...but never let the peak exceed this
-	double gain_db    = 0.0;     // extra global gain
+	double target_lufs = -19.0;  // loudness every song is normalised to, as heard at the GBA's output
+	double peak_limit = 0.85;    // soft limiter ceiling (0..1 of full scale)
+	double dc_cutoff  = 20.0;    // Hz, high-pass that removes DC / sub-bass rumble
 	std::string pcm_dir = "pcm";
 	std::string header;          // e.g. ../../music/VK_MUSIC.h
 	std::string asm_file;        // e.g. ../../music/VK_MusicData.s
@@ -61,7 +68,7 @@ struct Track {
 	uint32_t    ticks = 0;
 	uint32_t    loop_samples = 0;     // length of one loop
 	uint32_t    file_samples = 0;     // loop + pad
-	double      rms = 0, peak = 0, gain = 0;
+	double      lufs_in = 0, lufs_out = 0, peak = 0, gain = 0, limited = 0;
 };
 
 class NullInterface : public ymfm::ymfm_interface {};
@@ -170,6 +177,86 @@ std::vector<float> resample_circular(const std::vector<float> &in, uint32_t M)
 	return out;
 }
 
+
+// ---------------------------------------------------------------------------
+// Loudness measurement, ITU-R BS.1770-4 (the standard behind LUFS).  The filter
+// coefficients are derived for any sample rate, so we can measure the signal
+// at the rate the GBA will actually play it.
+// ---------------------------------------------------------------------------
+struct Biquad { double b0, b1, b2, a1, a2; };
+
+std::vector<double> run_biquad(const std::vector<float> &x, const Biquad &f)
+{
+	std::vector<double> y(x.size());
+	double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+	for (size_t i = 0; i < x.size(); i++) {
+		double v = f.b0 * x[i] + f.b1 * x1 + f.b2 * x2 - f.a1 * y1 - f.a2 * y2;
+		x2 = x1; x1 = x[i]; y2 = y1; y1 = v; y[i] = v;
+	}
+	return y;
+}
+
+// Integrated loudness in LUFS with the absolute (-70) and relative (-10 LU) gates
+double integrated_lufs(const std::vector<float> &x, double fs)
+{
+	// stage 1: high shelf, stage 2: revised low-frequency B-curve high-pass
+	double G = 3.999843853973347, f0 = 1681.974450955533, Q = 0.7071752369554196;
+	double K = tan(M_PI * f0 / fs), Vh = pow(10.0, G / 20.0), Vb = pow(Vh, 0.4996667741545416);
+	double a0 = 1.0 + K / Q + K * K;
+	Biquad s1 = { (Vh + Vb * K / Q + K * K) / a0, 2.0 * (K * K - Vh) / a0, (Vh - Vb * K / Q + K * K) / a0,
+	              2.0 * (K * K - 1.0) / a0, (1.0 - K / Q + K * K) / a0 };
+	f0 = 38.13547087602444; Q = 0.5003270373238773;
+	K = tan(M_PI * f0 / fs);
+	a0 = 1.0 + K / Q + K * K;
+	Biquad s2 = { 1.0, -2.0, 1.0, 2.0 * (K * K - 1.0) / a0, (1.0 - K / Q + K * K) / a0 };
+
+	std::vector<double> y1 = run_biquad(x, s1);
+	std::vector<float> tmp(y1.begin(), y1.end());
+	std::vector<double> y = run_biquad(tmp, s2);
+
+	const size_t blk = (size_t)(0.4 * fs), hop = (size_t)(0.1 * fs);
+	std::vector<double> ms;
+	for (size_t i = 0; i + blk <= y.size(); i += hop) {
+		double sum = 0;
+		for (size_t j = 0; j < blk; j++) sum += y[i + j] * y[i + j];
+		ms.push_back(sum / blk);
+	}
+	if (ms.empty()) return -70.0;
+	auto lu = [](double m) { return -0.691 + 10.0 * log10(std::max(m, 1e-12)); };
+	double sum = 0; size_t n = 0;
+	for (double m : ms) if (lu(m) > -70.0) { sum += m; n++; }
+	if (!n) return -70.0;
+	double rel = lu(sum / n) - 10.0;
+	sum = 0; n = 0;
+	for (double m : ms) if (lu(m) > std::max(rel, -70.0)) { sum += m; n++; }
+	return n ? lu(sum / n) : -70.0;
+}
+
+// One-pole high-pass, run over the loop twice (keeping the second pass) so it is seamless.
+// OPL2's half-sine / pulse waveforms are unipolar, i.e. they carry a lot of DC.
+void dc_block_circular(std::vector<float> &x, double fs, double fc)
+{
+	if (fc <= 0) return;
+	const double a = 1.0 / (1.0 + 2.0 * M_PI * fc / fs);
+	double y = 0, xp = x.back();
+	std::vector<float> out(x.size());
+	for (int pass = 0; pass < 2; pass++)
+		for (size_t i = 0; i < x.size(); i++) {
+			y = a * (y + x[i] - xp); xp = x[i];
+			if (pass == 1) out[i] = (float)y;
+		}
+	x.swap(out);
+}
+
+// Transparent below the knee, smoothly compresses to 'ceiling' above it.
+inline double soft_limit(double v, double knee, double ceiling)
+{
+	double a = std::fabs(v);
+	if (a <= knee) return v;
+	double r = knee + (ceiling - knee) * tanh((a - knee) / (ceiling - knee));
+	return v < 0 ? -r : r;
+}
+
 void write_wav16(const std::string &path, const std::vector<int16_t> &s, uint32_t rate)
 {
 	FILE *f = fopen(path.c_str(), "wb");
@@ -201,9 +288,9 @@ void usage()
 	puts("imf2gba [options] song.imf [song2.imf ...]\n"
 	     "  --spt N          samples per IMF tick (rate = 560*N). default 19 (10640 Hz)\n"
 	     "  --pad N          pad samples appended to every track. default 512\n"
-	     "  --rms X          target RMS (0..1). default 0.18\n"
-	     "  --peak X         peak limit (0..1). default 0.95\n"
-	     "  --gain DB        extra global gain in dB. default 0\n"
+	     "  --lufs X         loudness every song is normalised to, as heard at the GBA output (LUFS). default -19\n"
+	     "  --peak X         soft limiter ceiling (0..1 of full scale). default 0.85\n"
+	     "  --dc-cutoff HZ   high-pass that removes DC offset. default 20 (0 = off)\n"
 	     "  --pcm-dir DIR    where to write the .pcm files. default ./pcm\n"
 	     "  --header FILE    write the C header (VK_MUSIC.h)\n"
 	     "  --asm FILE       write the assembly file that .incbin's the PCM\n"
@@ -225,10 +312,10 @@ int main(int argc, char **argv)
 		};
 		if      (a == "--spt")        opt.spt = atoi(need("--spt"));
 		else if (a == "--pad")        opt.pad = atoi(need("--pad"));
-		else if (a == "--rms")        opt.target_rms = atof(need("--rms"));
+		else if (a == "--lufs")       opt.target_lufs = atof(need("--lufs"));
+		else if (a == "--dc-cutoff")  opt.dc_cutoff = atof(need("--dc-cutoff"));
 		else if (a == "--peak")       opt.peak_limit = atof(need("--peak"));
-		else if (a == "--gain")       opt.gain_db = atof(need("--gain"));
-		else if (a == "--pcm-dir")    opt.pcm_dir = need("--pcm-dir");
+				else if (a == "--pcm-dir")    opt.pcm_dir = need("--pcm-dir");
 		else if (a == "--header")     opt.header = need("--header");
 		else if (a == "--asm")        opt.asm_file = need("--asm");
 		else if (a == "--asm-prefix") opt.asm_prefix = need("--asm-prefix");
@@ -275,13 +362,29 @@ int main(int argc, char **argv)
 		t.loop_samples = t.ticks * opt.spt;
 		std::vector<float> pcm = resample_circular(native, t.loop_samples);
 
-		// --- loudness: equalise RMS across songs, protect against clipping ---
-		double sum2 = 0, peak = 0;
-		for (float v : pcm) { sum2 += (double)v * v; peak = std::max(peak, (double)std::fabs(v)); }
-		t.rms = std::sqrt(sum2 / pcm.size()); t.peak = peak;
-		double g = std::min(opt.target_rms / std::max(t.rms, 1e-9), opt.peak_limit / std::max(peak, 1e-9));
-		g *= std::pow(10.0, opt.gain_db / 20.0);
+		// --- loudness: remove DC, then normalise every song to the same LUFS ---
+		dc_block_circular(pcm, out_rate, opt.dc_cutoff);
+		double peak = 0;
+		for (float v : pcm) peak = std::max(peak, (double)std::fabs(v));
+		t.peak = peak;
+		t.lufs_in = integrated_lufs(pcm, out_rate);
+		const double knee = opt.peak_limit * 0.6;
+		const double pcm_target = opt.target_lufs - kGbaOutputDb;   // loudness the PCM itself needs
+		double g = std::pow(10.0, (pcm_target - t.lufs_in) / 20.0);
+		std::vector<float> tmp(pcm.size());
+		for (int iter = 0; iter < 4; iter++) {          // the limiter lowers the loudness a little, so iterate
+			for (size_t i = 0; i < pcm.size(); i++) tmp[i] = (float)soft_limit(pcm[i] * g, knee, opt.peak_limit);
+			double l = integrated_lufs(tmp, out_rate);
+			t.lufs_out = l;
+			if (std::fabs(l - pcm_target) < 0.05) break;
+			g *= std::pow(10.0, (pcm_target - l) / 20.0);
+		}
 		t.gain = g;
+		size_t nlim = 0;
+		for (float v : pcm) if (std::fabs(v * g) > knee) nlim++;
+		t.limited = 100.0 * nlim / pcm.size();
+		pcm = tmp;
+		g = 1.0;
 
 		// --- quantise to signed 8-bit with TPDF dither ---
 		std::vector<int8_t> q(t.loop_samples + opt.pad);
@@ -306,8 +409,8 @@ int main(int argc, char **argv)
 			write_wav16(opt.wav_dir + "/" + t.name + ".wav", w, out_rate);
 		}
 
-		printf("%-10s type-%d  %5u ticks  %6.1f s  %8u samples  rms %.3f peak %.3f -> gain x%.2f\n",
-		       t.name.c_str(), type1 ? 1 : 0, t.ticks, t.ticks / kImfRate, t.loop_samples, t.rms, t.peak, t.gain);
+		printf("%-10s type-%d %5u ticks %6.1f s | %6.1f LUFS raw -> %5.1f LUFS heard  gain %+5.1f dB  limited %4.1f%% of samples\n",
+		       t.name.c_str(), type1 ? 1 : 0, t.ticks, t.ticks / kImfRate, t.lufs_in, t.lufs_out + kGbaOutputDb, 20.0 * log10(t.gain), t.limited);
 		tracks.push_back(t);
 	}
 	printf("Total PCM: %.2f MB for %zu tracks\n", total_bytes / 1048576.0, tracks.size());
@@ -323,7 +426,7 @@ int main(int argc, char **argv)
 		           "#define VK_MUSIC_SAMPLE_CYCLES %u\n"
 		           "// Samples of the loop start that are duplicated after the end of every track\n"
 		           "#define VK_MUSIC_PAD_SAMPLES %d\n"
-		           "// The PCM uses most of the 8-bit range, so the game plays it at 50%% Direct Sound volume.\n"
+		           "// The PCM is normalised to a fixed loudness (see --lufs); the game plays it at full Direct Sound volume.\n"
 		           "// Nominal sample rate the PCM was rendered at\n"
 		           "#define VK_MUSIC_RATE %u\n\n", cycles, opt.pad, out_rate);
 		for (size_t i = 0; i < tracks.size(); i++)

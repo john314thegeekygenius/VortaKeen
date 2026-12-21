@@ -8,7 +8,7 @@
 #define VK_MUSIC_SAMPLE_CYCLES 1577
 // Samples of the loop start that are duplicated after the end of every track
 #define VK_MUSIC_PAD_SAMPLES 512
-// The PCM uses most of the 8-bit range, so the game plays it at 50% Direct Sound volume.
+// The PCM is normalised to a fixed loudness (see --lufs); the game plays it at full Direct Sound volume.
 // Nominal sample rate the PCM was rendered at
 #define VK_MUSIC_RATE 10640
 

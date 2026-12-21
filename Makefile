@@ -45,6 +45,9 @@ all: build
 # Regenerate the music PCM from music/imfs (needs g++, only done when you change the music).
 # More samples per tick = better sound but a bigger ROM: 19 -> 10.6 kHz (13 MB), 24 -> 13.4 kHz (17 MB)
 MUSIC_SPT = 19
+# Loudness of the music in LUFS, as heard at the GBA output. The sound effects measure about
+# -18 LUFS, so -19 puts the music at roughly the same level. Raise/lower it to taste.
+MUSIC_LUFS = -19
 MUSIC_IMFS = menu marooned mars happy froggy ending musbones musbpipe muscorid muscreek \
 	musdark musdesrt musegypt musepic musforst musgreek mushome musjung
 
@@ -54,6 +57,6 @@ imf2gba: tools/vkmusic/imf2gba.cpp
 
 music: imf2gba
 	mkdir -p music/pcm
-	cd music/imfs && ../../tools/vkmusic/imf2gba --spt $(MUSIC_SPT) --pcm-dir ../pcm \
+	cd music/imfs && ../../tools/vkmusic/imf2gba --spt $(MUSIC_SPT) --lufs $(MUSIC_LUFS) --pcm-dir ../pcm \
 		--header ../VK_MUSIC.h --asm ../VK_MusicData.s --asm-prefix music/pcm/ \
 		$(addsuffix .imf,$(MUSIC_IMFS))

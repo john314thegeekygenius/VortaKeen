@@ -20,7 +20,12 @@ Only run `make music` if you change the songs or the quality settings (needs `g+
   brighter. Edit it at the top of the music section of the `Makefile`.
 * Songs are rendered twice and only the second pass is kept, then resampled as a circular
   buffer, so the loop is seamless and notes still ringing at the end carry over to the start.
-* Every song is normalised to the same loudness and played at 50% Direct Sound volume.
+* DC offset is removed first (OPL2's half-sine and pulse waveforms are unipolar and some songs carry a lot of it),
+  then every song is normalised to the same K-weighted loudness (ITU-R BS.1770 / LUFS) with a soft limiter, so all
+  songs are equally loud and the music can be matched to the sound effects.
+* The target is `MUSIC_LUFS` in the `Makefile`, measured *as heard at the GBA output*. The sound effects
+  (PSG square waves at full volume) measure about -18 LUFS, so the default of -19 puts the music at roughly
+  the same level. Raise it for louder music, lower it for quieter. The music plays at full Direct Sound volume.
 
 ## Playback (src/VK_SoundEngine.c)
 
